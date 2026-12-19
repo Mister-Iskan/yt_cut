@@ -1,94 +1,44 @@
-# YouTube Audio Cutter
+# YouTube Audio Cutter для Obsidian
 
-Локальная утилита: ссылка на ролик, время начала и время конца → MP3. По умолчанию файлы сохраняются в системную папку **Загрузки / Downloads**.
+Плагин VoXtream3 TTS передаёт ссылку на YouTube, начало и конец отрывка и временную папку. Каттер извлекает фрагмент через yt-dlp и FFmpeg, проверяет MP3 с помощью ffprobe и возвращает имя файла и фактическую длительность. Имя голоса, публикацию в папке голосов и отмену контролирует плагин.
 
-## Установка из релиза
+## Лицензия
 
-Нужны **Python 3.11+**, **FFmpeg** с `ffprobe` и **Deno 2.3+** или **Node.js 22+** в `PATH` ([требования YouTube в yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/EJS)). Установщик не трогает системный Python: Python-пакеты ставятся в собственное окружение приложения. Права администратора не нужны.
+Код каттера — [MIT](LICENSE). Сторонние инструменты и библиотеки распространяются по своим лицензиям. MIT не распространяется на аудио, которое вы скачиваете.
 
-- macOS: FFmpeg можно поставить через `brew install ffmpeg`.
-- Linux: установите FFmpeg и поддержку `venv` через пакетный менеджер; на Debian/Ubuntu это пакеты `ffmpeg` и `python3-venv` для соответствующего системного Python.
-- Windows: установите FFmpeg, добавьте его каталог `bin` в `PATH` и используйте `py -3` или `python` из установленного Python.
+## Сборка и установка
 
-Замените `OWNER/REPO` на адрес опубликованного репозитория и при необходимости поменяйте версию. Скачивайте файлы в папку, где их удобно проверить, а не запускайте скачанный код прямо из `curl`.
+Нужны Python 3.11+, FFmpeg с ffprobe и Node.js 22+ или Deno 2.3+ в `PATH` плагина. На macOS FFmpeg можно установить через `brew install ffmpeg`. На Linux нужна поддержка `venv`. На Windows вместо `python3` используйте `py -3`.
 
-### macOS и Linux
+Из корня проекта:
 
 ```sh
-release="https://github.com/OWNER/REPO/releases/download/v0.1.0"
-curl --proto '=https' -fLO "$release/youtube-audio-cutter.pyz" &&
-curl --proto '=https' -fLO "$release/youtube-audio-cutter.pyz.sha256" &&
-if command -v sha256sum >/dev/null; then
-    sha256sum -c youtube-audio-cutter.pyz.sha256
-else
-    shasum -a 256 -c youtube-audio-cutter.pyz.sha256
-fi &&
-python3 youtube-audio-cutter.pyz install
+python3 build_release.py
+python3 dist/youtube-audio-cutter.pyz install
 ```
 
-Для запуска по имени добавьте `$HOME/.local/bin` в `PATH` или запускайте `~/.local/bin/youtube-audio-cutter`.
+Первая команда создаёт архив и контрольную сумму в `dist/`. Вторая устанавливает архив и его зависимости в отдельное окружение, которое запускает Obsidian:
 
-### Windows (PowerShell)
+- macOS: `~/Library/Application Support/youtube-audio-cutter/runtime/`
+- Linux: `$XDG_DATA_HOME/youtube-audio-cutter/runtime/` или `~/.local/share/youtube-audio-cutter/runtime/`
+- Windows: `%LOCALAPPDATA%\youtube-audio-cutter\runtime\`
 
-```powershell
-$release = "https://github.com/OWNER/REPO/releases/download/v0.1.0"
-curl.exe --proto "=https" -fLO "$release/youtube-audio-cutter.pyz"
-if ($LASTEXITCODE -ne 0) { throw "Не удалось скачать приложение." }
-curl.exe --proto "=https" -fLO "$release/youtube-audio-cutter.pyz.sha256"
-if ($LASTEXITCODE -ne 0) { throw "Не удалось скачать контрольную сумму." }
-$expected = (Get-Content youtube-audio-cutter.pyz.sha256).Split(" ")[0]
-if ((Get-FileHash youtube-audio-cutter.pyz -Algorithm SHA256).Hash -ne $expected) { throw "SHA-256 не совпадает." }
-py -3 youtube-audio-cutter.pyz install
-```
+При обновлении сохраняется каталог `runtime/bin/`: в нём можно оставить ссылку на Node.js, если приложение не видит его в `PATH`. Для удаления используйте системный Python: `python3 dist/youtube-audio-cutter.pyz uninstall`. Команда удаляет только управляемый каталог `runtime`, включая его `bin/`. Не храните в нём образцы голоса.
 
-Для запуска по имени добавьте каталог `%LOCALAPPDATA%\youtube-audio-cutter\bin` в пользовательский `Path` или запускайте `& "$env:LOCALAPPDATA\youtube-audio-cutter\bin\youtube-audio-cutter.cmd"`.
-
-После установки скачанные `.pyz` и `.sha256` можно удалить. Установщик не меняет `PATH`, настройки терминала или реестр.
-
-## Использование
-
-```sh
-youtube-audio-cutter
-youtube-audio-cutter 'https://youtu.be/VIDEO_ID' 01:05 01:27.500
-youtube-audio-cutter config
-youtube-audio-cutter config --output-dir "Готовые отрывки"
-youtube-audio-cutter config --reset
-```
-
-Поддерживаются секунды, `MM:SS` и `HH:MM:SS` с миллисекундами. Относительный путь в настройках сохраняется как абсолютный относительно текущей папки. Программа создаст папку при сохранении MP3.
-
-yt-dlp запрашивает звуковую дорожку в указанном диапазоне, а FFmpeg сразу кодирует отрывок в MP3. Готовый MP3 с теми же таймкодами используется повторно. Нужен доступный завершённый ролик. Используйте утилиту для роликов, которые вам разрешено скачивать.
-
-## Вызов из другой программы
-
-Передайте `--output-dir` для записи в конкретную папку на время одного вызова. С `--json` stdout содержит объект с именем готового файла в поле `file`. Флаг `--mono-48k` записывает MP3 в моно с частотой 48 кГц.
-
-```sh
-youtube-audio-cutter --json --mono-48k --output-dir /path/to/clips -- 'https://youtu.be/VIDEO_ID' 01:05 01:12
-```
-
-## Удаление
-
-```sh
-youtube-audio-cutter uninstall
-```
-
-Команда удаляет запускатель, окружение с зависимостями и конфиг. Скачанные MP3, системные Python/FFmpeg и настройки `PATH` не затрагиваются. Если запускатель недоступен, скачайте архив заново и выполните `python3 youtube-audio-cutter.pyz uninstall` (на Windows — `py -3 youtube-audio-cutter.pyz uninstall`).
-
-## Из исходников
+## Запуск из исходников
 
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python run.py
+.venv/bin/python run.py --json --mono-48k --output-dir ./clips -- 'https://youtu.be/VIDEO_ID' 01:05.250 01:09.250
 ```
 
-На Windows используйте `.venv\Scripts\python.exe` вместо `.venv/bin/python`. В PyCharm выберите Python из проектной `.venv` и запустите `run.py` без аргументов. Настройки доступны теми же аргументами `config` при запуске `run.py`.
+Замените `VIDEO_ID` на ID ролика, который вам разрешено скачивать. Поддерживаются секунды, `MM:SS` и `HH:MM:SS`, дробная часть — до трёх знаков. Отрывок должен занимать от 3 до 20 секунд. Плагин передаёт `--mono-48k` для записи в моно, 48 кГц.
 
-## Сборка релиза
+С `--json` в stdout попадает один объект: `file` — имя MP3 без пути, `durationMs` — длительность по декодированным сэмплам. Ошибки идут в stderr с ненулевым кодом выхода. Допуск относительно запроса — 100 мс; плагин дополнительно проверяет фактические границы 3–20 секунд. Готовый файл публикуется без перезаписи существующего.
 
-```sh
-python3 build_release.py
-```
+Для M4A с индексом `sidx` скачиваются заголовок и только нужные сегменты аудио. FFmpeg обрезает локальный фрагмент с учётом времени первого сегмента. Если индекс не подходит, используется ограниченный по времени сетевой вызов FFmpeg. Внешние команды запускаются с тайм-аутами. При временной сетевой ошибке каттер повторяет загрузку диапазона до пяти попыток.
 
-В `dist/` появятся один архив для всех платформ и его SHA-256. Загрузите оба файла в GitHub Release с тегом версии из `const.py`, например `v0.1.0`. Для первого локального прогона можно запустить `python3 dist/youtube-audio-cutter.pyz install` без публикации.
+При `YTCUT_PROGRESS=1` каттер пишет в stderr строки `yt-cut:<этап>:<число>`. Этапы: `metadata`, `index`, `retry` (номер попытки), `download` (процент скачанных байтов), `fallback`, `encode`, `verify`. Контракт stdout при этом не меняется.
+
+Вместо интерактивного режима, глобальной конфигурации и кэша используется явный `--output-dir`. Плагин создаёт отдельную папку на каждый запрос. Старые настройки и запускатели не используются и не удаляются при обновлении.

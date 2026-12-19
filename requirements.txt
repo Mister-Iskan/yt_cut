@@ -1,2 +1,2 @@
 yt-dlp[default]==2026.12.6
-platformdirs==4.10.0
+requests>=2.32.2,<3
