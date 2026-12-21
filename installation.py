@@ -5,19 +5,19 @@ import sys
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from zipfile import ZipFile, is_zipfile
+from zipfile import BadZipFile, ZipFile
 
 
 def runtime_directory(app: str) -> Path:
     home = Path.home()
     if sys.platform == "darwin":
-        base = home / "Library" / "Application Support"
+        return home / "Library" / "Application Support" / app / "runtime"
+    if os.name == "nt":
+        variable, fallback = "LOCALAPPDATA", home / "AppData" / "Local"
     else:
-        variable = "LOCALAPPDATA" if os.name == "nt" else "XDG_DATA_HOME"
-        fallback = home / "AppData" / "Local" if os.name == "nt" else home / ".local" / "share"
-        configured = Path(os.environ.get(variable, ""))
-        base = configured if configured.is_absolute() else fallback
-    return base / app / "runtime"
+        variable, fallback = "XDG_DATA_HOME", home / ".local" / "share"
+    configured = Path(os.environ.get(variable, ""))
+    return (configured if configured.is_absolute() else fallback) / app / "runtime"
 
 
 def write_atomic(path: Path, data: bytes) -> None:
@@ -35,27 +35,28 @@ def manage_runtime(app: str, source: Path, command: str) -> None:
     runtime = runtime_directory(app)
     marker = runtime / ".managed"
     owner = f"managed by {app}".encode()
-    if os.path.lexists(runtime):
-        if runtime.is_symlink() or marker.is_symlink() or not marker.is_file() or marker.read_bytes() != owner:
-            raise RuntimeError(f"Not a managed cutter directory: {runtime}")
+    exists = os.path.lexists(runtime)
+    if exists and (runtime.is_symlink() or marker.is_symlink() or not marker.is_file() or marker.read_bytes() != owner):
+        raise RuntimeError(f"Not a managed cutter directory: {runtime}")
 
     if command == "uninstall":
-        if runtime.exists():
-            if Path(sys.prefix).resolve().is_relative_to(runtime.resolve()):
-                raise RuntimeError("Run uninstall with the system Python.")
+        if exists and Path(sys.prefix).resolve().is_relative_to(runtime.resolve()):
+            raise RuntimeError("Run uninstall with the system Python.")
+        if exists:
             shutil.rmtree(runtime)
         print(f"Removed cutter runtime: {runtime}")
         return
 
-    if not is_zipfile(source):
-        raise ValueError("Build the .pyz first with python build_release.py.")
-    with ZipFile(source) as bundle:
-        requirements = bundle.read("requirements.txt")
+    try:
+        with ZipFile(source) as bundle:
+            requirements = bundle.read("requirements.txt")
+    except (BadZipFile, KeyError):
+        raise ValueError("Build the .pyz first with python build_release.py.") from None
 
     venv = runtime / ".venv"
     python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     with ExitStack() as rollback:
-        if not runtime.exists():
+        if not exists:
             runtime.mkdir(parents=True)
             rollback.callback(shutil.rmtree, runtime)
             marker.write_bytes(owner)

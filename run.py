@@ -7,24 +7,34 @@ import subprocess
 import sys
 from importlib.util import find_spec
 from pathlib import Path
+from stat import S_ISREG
 from tempfile import TemporaryDirectory
 from urllib.parse import parse_qs, urlsplit
 
 APP = "youtube-audio-cutter"
 VERSION = "0.1.0"
+YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
+TOOL_ERRORS = {
+    ("not a bot", "sign in"): "YouTube запросил вход или проверку. Выберите общедоступный ролик.",
+    ("private video", "video unavailable"): "Ролик недоступен или закрыт для просмотра.",
+    ("requested format is not available",): "У этого ролика нет доступной аудиодорожки.",
+    ("ssl", "tls", "timed out", "connection", "end of file"):
+        "{name}: соединение с YouTube прервано. Проверьте сеть и повторите попытку.",
+}
 
 
 def youtube_id(link: str) -> str:
     url = urlsplit(link.strip())
-    host = url.netloc.lower()
-    video_id = ""
-    if host in {"youtu.be", "www.youtu.be"}:
-        video_id = url.path.strip("/")
-    elif host in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}:
-        if url.path == "/watch":
+    match url.netloc.lower(), url.path:
+        case ("youtu.be" | "www.youtu.be", path):
+            video_id = path.strip("/")
+        case (host, "/watch") if host in YOUTUBE_HOSTS:
             video_id = parse_qs(url.query, max_num_fields=100).get("v", [""])[0]
-        elif match := re.fullmatch(r"/(?:shorts|embed|live)/([^/]+)/?", url.path):
-            video_id = match[1]
+        case (host, path) if host in YOUTUBE_HOSTS:
+            route = re.fullmatch(r"/(?:shorts|embed|live)/([^/]+)/?", path)
+            video_id = route[1] if route else ""
+        case _:
+            video_id = ""
     if url.scheme not in {"http", "https"} or not re.fullmatch(r"[a-zA-Z0-9_-]{11}", video_id):
         raise ValueError("Provide a link to a single YouTube video.")
     return video_id
@@ -54,20 +64,13 @@ def run_tool(name: str, command: list[str], directory: Path, timeout: int = 12) 
     if result.returncode == 0:
         return result.stdout
     error = result.stderr.decode(errors="replace").lower()
-    if "not a bot" in error or "sign in" in error:
-        raise RuntimeError("YouTube запросил вход или проверку. Выберите общедоступный ролик.")
-    if "private video" in error or "video unavailable" in error:
-        raise RuntimeError("Ролик недоступен или закрыт для просмотра.")
-    if "requested format is not available" in error:
-        raise RuntimeError("У этого ролика нет доступной аудиодорожки.")
-    if any(token in error for token in ("ssl", "tls", "timed out", "connection", "end of file")):
-        raise RuntimeError(f"{name}: соединение с YouTube прервано. Проверьте сеть и повторите попытку.")
+    for phrases, message in TOOL_ERRORS.items():
+        if any(phrase in error for phrase in phrases):
+            raise RuntimeError(message.format(name=name))
     raise RuntimeError(f"{name}: ошибка обработки аудио (код {result.returncode}).")
 
 
-def download(directory: Path, video_id: str, start_ms: int, end_ms: int, mono: bool) -> None:
-    from segments import NoIndex, download_segments
-
+def audio_stream(directory: Path, video_id: str, end_ms: int) -> dict:
     report("metadata")
     result = run_tool("yt-dlp", [
         sys.executable, "-I", "-m", "yt_dlp", "--ignore-config", "--no-plugin-dirs", "--no-cache-dir",
@@ -77,39 +80,62 @@ def download(directory: Path, video_id: str, start_ms: int, end_ms: int, mono: b
         "--", f"https://www.youtube.com/watch?v={video_id}",
     ], directory, timeout=40)
     stream = json.loads(result)
-    if stream.get("live_status") in ("is_live", "is_upcoming"):
-        raise ValueError("Выберите завершённую запись, а не прямой эфир.")
-    if stream.get("duration") is not None and stream["duration"] < end_ms / 1000:
-        raise ValueError("Конец отрывка выходит за пределы ролика.")
-    url = urlsplit(stream["url"])
+    match stream:
+        case {"live_status": "is_live" | "is_upcoming"}:
+            raise ValueError("Выберите завершённую запись, а не прямой эфир.")
+        case {"url": str(address), "http_headers": dict() as headers}:
+            url = urlsplit(address)
+        case _:
+            raise ValueError("YouTube не предоставил данные аудиодорожки.")
     if url.scheme != "https" or not (url.hostname or "").endswith(".googlevideo.com"):
         raise ValueError("YouTube не предоставил прямой адрес аудиодорожки.")
+    if not all(isinstance(value, str) for value in headers.values()):
+        raise ValueError("YouTube не предоставил корректные заголовки аудиодорожки.")
+    match stream.get("duration"):
+        case None:
+            return stream
+        case int() | float() as duration:
+            if duration < end_ms / 1000:
+                raise ValueError("Конец отрывка выходит за пределы ролика.")
+        case _:
+            raise ValueError("YouTube не предоставил корректную длительность ролика.")
+    return stream
+
+
+def ffmpeg_input(stream: dict, directory: Path, start_ms: int, end_ms: int) -> list[str]:
+    from segments import NoIndex, download_segments
 
     source = directory / "audio.m4a"
     try:
-        if stream["ext"] != "m4a" or stream["protocol"] != "https":
-            raise NoIndex
         seek = download_segments(stream, source, start_ms, end_ms, report)
-        inputs = ["-protocol_whitelist", "file", "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2",
-                  "-i", source.name, "-ss", f"{seek:.6f}"]
-        report("encode")
     except NoIndex:
         report("fallback")
         headers = "".join(f"{key}: {value}\r\n" for key, value in stream["http_headers"].items())
-        inputs = ["-protocol_whitelist", "https,tls,tcp,crypto", "-rw_timeout", "8000000", "-headers", headers,
-                  "-ss", f"{start_ms / 1000:.3f}", "-i", stream["url"]]
+        return ["-protocol_whitelist", "https,tls,tcp,crypto", "-rw_timeout", "8000000", "-headers", headers,
+                "-ss", f"{start_ms / 1000:.3f}", "-i", stream["url"]]
+    report("encode")
+    return ["-protocol_whitelist", "file", "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2",
+            "-i", source.name, "-ss", f"{seek:.6f}"]
 
+
+def encode_clip(clip: Path, inputs: list[str], duration_ms: int, mono: bool) -> None:
+    output = ["-ac", "1", "-ar", "48000"] if mono else []
     run_tool("FFmpeg", [
-        "ffmpeg", "-nostdin", "-v", "error", *inputs, "-t", f"{(end_ms - start_ms) / 1000:.3f}",
+        "ffmpeg", "-nostdin", "-v", "error", *inputs, "-t", f"{duration_ms / 1000:.3f}",
         "-vn", "-map_metadata", "-1", "-c:a", "libmp3lame", "-q:a", "2",
-        *(["-ac", "1", "-ar", "48000"] if mono else []), "-abort_on", "empty_output", "clip.mp3",
-    ], directory, timeout=22)
+        *output, "-abort_on", "empty_output", clip.name,
+    ], clip.parent, timeout=22)
 
 
 def measure_clip(path: Path, mono: bool) -> float:
-    if path.is_symlink() or not path.is_file():
-        raise RuntimeError("No clip downloaded. Check that the video is available and has finished.")
-    if not 0 < path.stat().st_size <= 8 * 1024 * 1024:
+    missing = "No clip downloaded. Check that the video is available and has finished."
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        raise RuntimeError(missing) from None
+    if not S_ISREG(info.st_mode):
+        raise RuntimeError(missing)
+    if not 0 < info.st_size <= 8 * 1024 * 1024:
         raise RuntimeError("Expected a non-empty MP3 up to 8 MiB.")
     data = json.loads(run_tool("ffprobe", [
         "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-format_whitelist", "mp3",
@@ -128,6 +154,13 @@ def measure_clip(path: Path, mono: bool) -> float:
     return samples * 1000 / rate
 
 
+def clip_filename(video_id: str, start_ms: int, end_ms: int, mono: bool) -> str:
+    section = f"{start_ms / 1000:.3f}-{end_ms / 1000:.3f}"
+    case_mask = sum(1 << index for index, char in enumerate(video_id) if char.isupper())
+    suffix = "-mono-48k" if mono else ""
+    return f"{video_id}-{case_mask:03x}_{section}{suffix}.mp3"
+
+
 def cut(url: str, start: str, end: str, directory: Path, mono: bool) -> tuple[Path, float]:
     video_id = youtube_id(url)
     start_ms, end_ms = timecode_ms(start), timecode_ms(end)
@@ -139,16 +172,15 @@ def cut(url: str, start: str, end: str, directory: Path, mono: bool) -> tuple[Pa
     if find_spec("yt_dlp") is None or find_spec("requests") is None:
         raise RuntimeError("Install yt-dlp and requests in the cutter's Python environment.")
 
-    section = f"{start_ms / 1000:.3f}-{end_ms / 1000:.3f}"
-    case_mask = sum(1 << index for index, char in enumerate(video_id) if char.isupper())
-    suffix = "-mono-48k" if mono else ""
-    target = directory / f"{video_id}-{case_mask:03x}_{section}{suffix}.mp3"
-    if target.exists() or target.is_symlink():
+    target = directory / clip_filename(video_id, start_ms, end_ms, mono)
+    if os.path.lexists(target):
         raise FileExistsError(f"{target.name} already exists.")
     directory.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".cut-", dir=directory) as work:
         clip = Path(work) / "clip.mp3"
-        download(clip.parent, video_id, start_ms, end_ms, mono)
+        stream = audio_stream(clip.parent, video_id, end_ms)
+        inputs = ffmpeg_input(stream, clip.parent, start_ms, end_ms)
+        encode_clip(clip, inputs, requested_ms, mono)
         report("verify")
         duration = measure_clip(clip, mono)
         if abs(duration - requested_ms) > 100:
