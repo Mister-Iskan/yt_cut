@@ -6,30 +6,9 @@
 
 Код каттера — [MIT](LICENSE). Сторонние инструменты и библиотеки распространяются по своим лицензиям. MIT не распространяется на аудио, которое вы скачиваете.
 
-## Сборка и установка
-
-Нужны Python 3.11+, FFmpeg с ffprobe и Node.js 22+ или Deno 2.3+ в `PATH` плагина. На macOS FFmpeg можно установить через `brew install ffmpeg`. На Linux нужна поддержка `venv`. На Windows вместо `python3` используйте `py -3`.
-
-Из корня проекта:
-
-```sh
-python3 build_release.py
-python3 dist/youtube-audio-cutter.pyz install
-```
-
-Первая команда создаёт архив и контрольную сумму в `dist/`. Вторая устанавливает архив и его зависимости в отдельное окружение, которое запускает Obsidian:
-
-- macOS: `~/Library/Application Support/youtube-audio-cutter/runtime/`
-- Linux: `$XDG_DATA_HOME/youtube-audio-cutter/runtime/` или `~/.local/share/youtube-audio-cutter/runtime/`
-- Windows: `%LOCALAPPDATA%\youtube-audio-cutter\runtime\`
-
-При обновлении сохраняется каталог `runtime/bin/`: в нём можно оставить ссылку на Node.js, если приложение не видит его в `PATH`. Для удаления используйте системный Python: `python3 dist/youtube-audio-cutter.pyz uninstall`. Команда удаляет только управляемый каталог `runtime`, включая его `bin/`. Не храните в нём образцы голоса.
-
 ## Запуск из исходников
 
 ```sh
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python run.py --json --mono-48k --output-dir ./clips -- 'https://youtu.be/VIDEO_ID' 01:05.250 01:09.250
 ```
 
